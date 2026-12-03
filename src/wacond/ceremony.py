@@ -81,14 +81,13 @@ def _fail(result, stage, reason, order=CORE_STAGES):
     result["state"] = "rejected"
     result["stage"] = stage
     result["reason"] = reason
-    result["stages"] = list(order)
+    result["stages"] = list(order[: order.index(stage) + 1])
     return result
 
 
 def layout(mode=DEFAULT_MODE):
     """Report the byte budget a descriptor of this mediation mode uses."""
-    _mode(mode)
-    entry = MODES[DEFAULT_MODE]
+    entry = _mode(mode)
     return {
         "mode": mode,
         "id_len": entry["id_len"],
@@ -109,7 +108,7 @@ def encode_descriptor(descriptor, mode=DEFAULT_MODE):
     if not 0 <= count <= MAX_COUNT:
         raise ValueError(ERROR)
     flags = (1 if descriptor["uv"] else 0) | (2 if descriptor.get("backup") else 0)
-    codes = [_code(name) for name in descriptor["transports"]]
+    codes = sorted({_code(name) for name in descriptor["transports"]})
     if not 1 <= len(codes) <= entry["max_transports"]:
         raise ValueError(ERROR)
     slots = codes + [0] * (entry["max_transports"] - len(codes))
@@ -144,7 +143,8 @@ def decode_descriptor(blob):
     if not 1 <= used <= entry["max_transports"]:
         raise ValueError(ERROR)
     codes = slots[:used]
-    
+    if list(codes) != sorted(codes) or len(set(codes)) != len(codes):
+        raise ValueError(ERROR)
     if any(code < 1 or code > len(TRANSPORTS) for code in codes):
         raise ValueError(ERROR)
     if any(slot != 0 for slot in slots[used:]):
@@ -185,9 +185,9 @@ def rank_candidates(descriptors, rp, mode=DEFAULT_MODE):
     picked = [
         item
         for item in descriptors
-        if str(item["rp"]).startswith(str(rp)) and len(bytes(item["id"])) == entry["id_len"]
+        if str(item["rp"]) == str(rp) and len(bytes(item["id"])) == entry["id_len"]
     ]
-    picked.sort(key=lambda item: -int(item["sign_count"]))
+    picked.sort(key=lambda item: (-int(item["sign_count"]), bytes(item["id"])))
     return [bytes(item["id"]) for item in picked]
 
 
@@ -216,13 +216,13 @@ def verify_assertion(descriptor, response, mode=DEFAULT_MODE, policy=DEFAULT_POL
         return _fail(result, "parse", "malformed_response")
     if len(ident) != entry["id_len"] or not 0 <= count <= MAX_COUNT:
         return _fail(result, "parse", "malformed_response")
-    result["count"] = count
     if bytes(descriptor["id"]) != ident:
         return _fail(result, "bind", "credential_mismatch")
-    
-    if count < int(descriptor["sign_count"]):
+    if str(descriptor["rp"]) != rp:
+        return _fail(result, "bind", "rp_mismatch")
+    if count <= int(descriptor["sign_count"]):
         return _fail(result, "counter", "counter_replay")
-    if policy == "require_uv" and response["uv"] is False:
+    if policy == "require_uv" and not uv:
         return _fail(result, "policy", "uv_required")
     result["state"] = "verified"
     result["stage"] = "policy"
